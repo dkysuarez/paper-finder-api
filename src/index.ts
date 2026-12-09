@@ -1,118 +1,50 @@
 import { Hono } from 'hono';
+import { cors } from 'hono/cors';
+import { normalizeArxivId, normalizeDoi } from './ids';
+import { cacheTtlSeconds, lookup } from './lookup';
+import type { Env, LookupResponse } from './types';
 
-type Bindings = {
-  CORE_API_KEY: string;
-};
+const CACHE_VERSION = 'v1';
 
-const app = new Hono<{ Bindings: Bindings }>();
+const app = new Hono<{ Bindings: Env }>();
 
-type LookupResult = {
-  doi: string;
-  found: boolean;
-  url: string | null;
-  source: string | null;
-};
+app.use('*', cors({ origin: '*', allowMethods: ['GET', 'OPTIONS'] }));
 
-async function checkUnpaywall(doi: string): Promise<LookupResult | null> {
-  const url = `https://api.unpaywall.org/v2/${encodeURIComponent(doi)}?email=dkysuarez1@gmail.com`;
-  const response = await fetch(url);
-  if (!response.ok) return null;
+app.get('/health', (c) => c.json({ ok: true, cache: Boolean(c.env.CACHE) }));
 
-  const data: any = await response.json();
-  if (data.is_oa === true) {
-    return { doi, found: true, url: data.best_oa_location?.url ?? null, source: 'unpaywall' };
-  }
-  return null;
-}
-
-async function checkOpenAlex(doi: string): Promise<LookupResult | null> {
-  const url = `https://api.openalex.org/works/https://doi.org/${encodeURIComponent(doi)}`;
-  const response = await fetch(url);
-  if (!response.ok) return null;
-
-  const data: any = await response.json();
-  if (data.open_access?.is_oa === true) {
-    return {
-      doi,
-      found: true,
-      url: data.open_access?.oa_url ?? data.best_oa_location?.pdf_url ?? null,
-      source: 'openalex',
-    };
-  }
-  return null;
-}
-
-async function checkCore(doi: string, apiKey: string): Promise<LookupResult | null> {
-  const url = `https://api.core.ac.uk/v3/search/works?q=doi:"${encodeURIComponent(doi)}"`;
-  const response = await fetch(url, { headers: { Authorization: `Bearer ${apiKey}` } });
-  if (!response.ok) return null;
-
-  const data: any = await response.json();
-  const firstResult = data.results?.[0];
-  const pdfUrl = firstResult?.downloadUrl ?? firstResult?.sourceFulltextUrls?.[0];
-
-  if (pdfUrl) {
-    return { doi, found: true, url: pdfUrl, source: 'core' };
-  }
-  return null;
-}
-
-async function checkSemanticScholar(doi: string): Promise<LookupResult | null> {
-  const url = `https://api.semanticscholar.org/graph/v1/paper/DOI:${encodeURIComponent(doi)}?fields=openAccessPdf`;
-  const response = await fetch(url);
-  if (!response.ok) return null;
-
-  const data: any = await response.json();
-  const pdfUrl = data?.openAccessPdf?.url;
-
-  if (pdfUrl) {
-    return { doi, found: true, url: pdfUrl, source: 'semanticscholar' };
-  }
-  return null;
-}
-
-async function checkPmc(doi: string): Promise<LookupResult | null> {
-  const convertUrl = `https://pmc.ncbi.nlm.nih.gov/tools/idconv/api/v1/articles/?ids=${encodeURIComponent(doi)}&format=json&tool=paper-finder&email=dkysuarez1@gmail.com`;
-  const convertResponse = await fetch(convertUrl);
-  if (!convertResponse.ok) return null;
-
-  const convertData: any = await convertResponse.json();
-  const pmcid = convertData.records?.[0]?.pmcid;
-
-  if (!pmcid) return null;
-
-  return {
-    doi,
-    found: true,
-    url: `https://pmc.ncbi.nlm.nih.gov/articles/${pmcid}/`,
-    source: 'pmc',
-  };
-}
-
-
+/**
+ * GET /lookup?doi=10.xxxx/yyy
+ * GET /lookup?arxiv=2301.00001
+ * Devuelve todas las versiones legales encontradas, ordenadas de mejor a peor.
+ */
 app.get('/lookup', async (c) => {
-  const doi = c.req.query('doi');
+  const rawDoi = c.req.query('doi');
+  const rawArxiv = c.req.query('arxiv');
+  const doi = normalizeDoi(rawDoi);
+  const arxivId = normalizeArxivId(rawArxiv);
 
-  if (!doi) {
-    return c.json({ error: 'Falta el parámetro doi' }, 400);
+  if (!doi && !arxivId) {
+    const message = rawDoi || rawArxiv ? 'El identificador no es válido' : 'Falta el parámetro doi o arxiv';
+    return c.json({ error: message }, 400);
   }
 
-  const [unpaywallResult, openAlexResult, coreResult, semanticScholarResult, pmcResult] =
-    await Promise.all([
-      checkUnpaywall(doi).catch(() => null),
-      checkOpenAlex(doi).catch(() => null),
-      checkCore(doi, c.env.CORE_API_KEY).catch(() => null),
-      checkSemanticScholar(doi).catch(() => null),
-      checkPmc(doi).catch(() => null),
-    ]);
+  const cacheKey = `${CACHE_VERSION}:${arxivId ? `arxiv:${arxivId}` : `doi:${doi}`}`;
+  const cache = c.env.CACHE;
 
-  const found = unpaywallResult ?? openAlexResult ?? coreResult ?? semanticScholarResult ?? pmcResult;
-
-  if (found) {
-    return c.json(found);
+  if (cache) {
+    const hit = await cache.get<LookupResponse>(cacheKey, 'json').catch(() => null);
+    if (hit) return c.json({ ...hit, cached: true });
   }
 
-  return c.json({ doi, found: false, url: null, source: null } satisfies LookupResult);
+  const response = await lookup({ doi, arxivId }, c.env);
+
+  if (cache) {
+    c.executionCtx.waitUntil(
+      cache.put(cacheKey, JSON.stringify(response), { expirationTtl: cacheTtlSeconds(response) }).catch(() => {}),
+    );
+  }
+
+  return c.json(response);
 });
 
 export default app;

@@ -2,37 +2,19 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "paper-finder-api",
   "main": "src/index.ts",
-  "compatibility_date": "2026-08-08"
-  // "compatibility_flags": [
-  //   "nodejs_compat"
-  // ],
-  // "vars": {
-  //   "MY_VAR": "my-variable"
-  // },
+  "compatibility_date": "2026-08-08",
+  "vars": {
+    // Email de contacto que piden Unpaywall, OpenAlex y PMC.
+    "CONTACT_EMAIL": "dkysuarez1@gmail.com"
+  },
+  // Caché opcional. Para activarla:
+  //   npx wrangler kv namespace create CACHE
+  // y descomenta este bloque con el id que te devuelva.
   // "kv_namespaces": [
-  //   {
-  //     "binding": "MY_KV_NAMESPACE",
-  //     "id": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
-  //   }
+  //   { "binding": "CACHE", "id": "<id-del-namespace>" }
   // ],
-  // "r2_buckets": [
-  //   {
-  //     "binding": "MY_BUCKET",
-  //     "bucket_name": "my-bucket"
-  //   }
-  // ],
-  // "d1_databases": [
-  //   {
-  //     "binding": "MY_DB",
-  //     "database_name": "my-database",
-  //     "database_id": ""
-  //   }
-  // ],
-  // "ai": {
-  //   "binding": "AI"
-  // },
-  // "observability": {
-  //   "enabled": true,
-  //   "head_sampling_rate": 1
-  // }
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 1
+  }
 }
